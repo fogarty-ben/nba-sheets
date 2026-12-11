@@ -12,6 +12,7 @@ TODO: Switch tie-breaker URLs / tags to 2027
 
 import json
 import logging
+import time
 from datetime import datetime
 from io import StringIO
 
@@ -171,6 +172,58 @@ def get_standings(url):
 
     return standings_df
 
+BROWSER_UA = (
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) '
+    'Chrome/131.0.0.0 Safari/537.36'
+)
+DIAG_HEADERS = (
+    'server', 'date', 'content-type', 'content-length', 'retry-after',
+    'cf-ray', 'cf-mitigated', 'x-ratelimit-limit', 'x-ratelimit-remaining',
+    'x-ratelimit-reset', 'via', 'x-cache',
+)
+
+def _diag_probe(label, url, headers=None):
+    '''DIAGNOSTIC: fire one GET and print what came back; never raises.'''
+    t0 = time.monotonic()
+    try:
+        r = requests.get(url, headers=headers, timeout=30)
+    except Exception as e:
+        print(f'[diag] {label}: request failed: {e!r}')
+        return None
+    elapsed = time.monotonic() - t0
+    interesting = {
+        k: v for k, v in r.headers.items() if k.lower() in DIAG_HEADERS
+    }
+    print(
+        f'[diag] {label}: status={r.status_code} elapsed={elapsed:.2f}s '
+        f'bytes={len(r.content)} ua_sent={r.request.headers.get("User-Agent")!r}'
+    )
+    print(f'[diag] {label}: response headers: {interesting}')
+    if r.status_code != 200:
+        body = r.text[:300].replace('\n', ' ')
+        print(f'[diag] {label}: body[:300]: {body!r}')
+    return r.status_code
+
+def diagnose_bbref_403(url):
+    '''
+    DIAGNOSTIC: called after a failed BBRef request. Separates the likely
+    causes (user agent vs. throttling vs. IP block vs. page-specific).
+    '''
+    print(f'[diag] ---- diagnosing failure for {url}')
+    try:
+        print(f'[diag] runner public IP: {requests.get("https://api.ipify.org", timeout=10).text}')
+    except Exception as e:
+        print(f'[diag] could not get runner IP: {e!r}')
+    _diag_probe('1 same-request-again (default UA)', url)
+    _diag_probe('2 browser-UA', url, {'User-Agent': BROWSER_UA})
+    _diag_probe('3 team-page (default UA)', CLIPPERS_SEASON_URL)
+    _diag_probe('4 team-page (browser UA)', CLIPPERS_SEASON_URL, {'User-Agent': BROWSER_UA})
+    print('[diag] sleeping 20s, then retrying player page')
+    time.sleep(20)
+    _diag_probe('5 after-20s-wait (default UA)', url)
+    _diag_probe('6 after-20s-wait (browser UA)', url, {'User-Agent': BROWSER_UA})
+    print('[diag] ---- end diagnosis')
+
 def parse_bbref_player_pg(url, table_id, row_id, stat_id, fxn=str):
     '''
     Retrieve season totals from player Basketball Reference pages.
@@ -184,7 +237,17 @@ def parse_bbref_player_pg(url, table_id, row_id, stat_id, fxn=str):
 
     Returns: fxn (by default str)
     '''
+    t0 = time.monotonic()
     r = requests.get(url)
+    if not r.ok:
+        print(
+            f'[diag] initial request to {url}: status={r.status_code} '
+            f'elapsed={time.monotonic() - t0:.2f}s '
+            f'ua_sent={r.request.headers.get("User-Agent")!r}'
+        )
+        print(f'[diag] initial response headers: {dict(r.headers)}')
+        print(f'[diag] initial body[:300]: {r.text[:300]!r}')
+        diagnose_bbref_403(url)
     r.raise_for_status()
 
     soup = BeautifulSoup(r.content, 'html.parser')
@@ -652,6 +715,7 @@ if __name__ == '__main__':
 
     try:
         tiebreaker_1_text = "Clippers average home attendance"
+        print(f'[diag] {datetime.now(tz=pytz.utc).isoformat()} requesting Tiebreaker 1 (team page)')
         tiebreaker_1_value = parse_bbref_team_home_attendance(CLIPPERS_SEASON_URL)
         update_timestamps['Tiebreaker #1'] = datetime.now(tz=pytz.utc)
     except Exception as e:
@@ -661,6 +725,7 @@ if __name__ == '__main__':
 
     try:
         tiebreaker_2_text = "LaMelo Ball usage rate"
+        print(f'[diag] {datetime.now(tz=pytz.utc).isoformat()} requesting Tiebreaker 2 (player page)')
         tiebreaker_2_value = parse_bbref_player_pg(
             LAMELO_BALL_URL, 'advanced', 'advanced.2027', 'usg_pct', float
         )
