@@ -12,6 +12,7 @@ TODO: Switch tie-breaker URLs / tags to 2027
 
 import json
 import logging
+import random
 import time
 import urllib.error
 import urllib.request
@@ -22,7 +23,10 @@ from bs4 import BeautifulSoup
 import gspread
 import pandas as pd
 import pytz
-import requests
+
+USER_AGENT = 'nba-sheets/1.0 (+https://github.com/fogarty-ben/nba-sheets)'
+REQUEST_PAUSE_SECS = (2, 5) # random pause before every request but the first
+_requests_made = 0
 
 SERVICE_KEY_FP = 'service_key.json'
 with open('sheet_info.json', 'r') as f:
@@ -153,10 +157,7 @@ def get_standings(url):
 
     Returns: two pandas dataframes
     '''
-    r = requests.get(url)
-    r.raise_for_status()
-
-    soup = BeautifulSoup(r.content, 'html.parser')
+    soup = BeautifulSoup(fetch_bytes(url), 'html.parser')
     eastern_html, western_html = soup.find_all('table', class_='data-table')
 
     eastern_df = get_conference_standings(eastern_html)
@@ -177,12 +178,19 @@ def get_standings(url):
 def fetch_bytes(url, retries=4, backoff=2):
     '''
     Fetch a URL with urllib (which Basketball Reference accepts, unlike the
-    default python-requests client), retrying transient failures with
-    exponential backoff (2s, 4s, 8s, 16s by default).
+    default python-requests client). Waits a random 2-5s before every request
+    after the first, and retries transient failures with exponential backoff
+    (2s, 4s, 8s, 16s by default).
     '''
+    global _requests_made
+    if _requests_made:
+        time.sleep(random.uniform(*REQUEST_PAUSE_SECS))
+    _requests_made += 1
+
+    req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT})
     for attempt in range(retries + 1):
         try:
-            with urllib.request.urlopen(url, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=30) as resp:
                 return resp.read()
         except (urllib.error.HTTPError, urllib.error.URLError) as e:
             code = getattr(e, 'code', None)
