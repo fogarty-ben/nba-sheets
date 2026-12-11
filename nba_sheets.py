@@ -177,9 +177,8 @@ def get_standings(url):
 
 def fetch_bytes(url, retries=4, backoff=2):
     '''
-    Fetch a URL with urllib (which Basketball Reference accepts, unlike the
-    default python-requests client). Waits a random 2-5s before every request
-    after the first, and retries transient failures with exponential backoff
+    Fetch a URL with urllib. Waits a random 2-5s before every request after
+    the first, and retries transient failures with exponential backoff
     (2s, 4s, 8s, 16s by default).
     '''
     global _requests_made
@@ -192,7 +191,7 @@ def fetch_bytes(url, retries=4, backoff=2):
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 return resp.read()
-        except (urllib.error.HTTPError, urllib.error.URLError) as e:
+        except urllib.error.URLError as e: # includes HTTPError
             code = getattr(e, 'code', None)
             retryable = code is None or code in (403, 429, 500, 502, 503, 504)
             if attempt == retries or not retryable:
