@@ -224,7 +224,9 @@ def parse_bbref_team_home_attendance(url):
 
     Returns: fxn (by default str)
     '''
-    df = pd.read_html(url, attrs={"id": "games"})[0]
+    r = SESSION.get(url)
+    r.raise_for_status()
+    df = pd.read_html(StringIO(r.text), attrs={"id": "games"})[0]
     
     df = df[df['G'] != 'G'] # remove repeated header rows
     df_dtypes = {'Attend.': 'Int64', 'G': int}
