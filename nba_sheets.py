@@ -12,6 +12,9 @@ TODO: Switch tie-breaker URLs / tags to 2027
 
 import json
 import logging
+import time
+import urllib.error
+import urllib.request
 from datetime import datetime
 from io import StringIO
 
@@ -20,15 +23,6 @@ import gspread
 import pandas as pd
 import pytz
 import requests
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
-
-# Retry transient failures (incl. BBRef's intermittent 403s) with exponential
-# backoff: sleeps ~2s, 4s, 8s, 16s between attempts (honors Retry-After).
-SESSION = requests.Session()
-SESSION.mount('https://', HTTPAdapter(max_retries=Retry(
-    total=4, backoff_factor=2, status_forcelist=[403, 429, 500, 502, 503, 504],
-)))
 
 SERVICE_KEY_FP = 'service_key.json'
 with open('sheet_info.json', 'r') as f:
@@ -159,7 +153,7 @@ def get_standings(url):
 
     Returns: two pandas dataframes
     '''
-    r = SESSION.get(url)
+    r = requests.get(url)
     r.raise_for_status()
 
     soup = BeautifulSoup(r.content, 'html.parser')
@@ -180,6 +174,25 @@ def get_standings(url):
 
     return standings_df
 
+def fetch_bytes(url, retries=4, backoff=2):
+    '''
+    Fetch a URL with urllib (which Basketball Reference accepts, unlike the
+    default python-requests client), retrying transient failures with
+    exponential backoff (2s, 4s, 8s, 16s by default).
+    '''
+    for attempt in range(retries + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=30) as resp:
+                return resp.read()
+        except (urllib.error.HTTPError, urllib.error.URLError) as e:
+            code = getattr(e, 'code', None)
+            retryable = code is None or code in (403, 429, 500, 502, 503, 504)
+            if attempt == retries or not retryable:
+                raise
+            wait = backoff * 2 ** attempt
+            print(f'Fetch of {url} failed ({e}); retrying in {wait}s')
+            time.sleep(wait)
+
 def parse_bbref_player_pg(url, table_id, row_id, stat_id, fxn=str):
     '''
     Retrieve season totals from player Basketball Reference pages.
@@ -193,10 +206,7 @@ def parse_bbref_player_pg(url, table_id, row_id, stat_id, fxn=str):
 
     Returns: fxn (by default str)
     '''
-    r = SESSION.get(url)
-    r.raise_for_status()
-
-    soup = BeautifulSoup(r.content, 'html.parser')
+    soup = BeautifulSoup(fetch_bytes(url), 'html.parser')
     data_table = soup.find('table', id=table_id)
 
     season_val = (
@@ -224,9 +234,7 @@ def parse_bbref_team_home_attendance(url):
 
     Returns: fxn (by default str)
     '''
-    r = SESSION.get(url)
-    r.raise_for_status()
-    df = pd.read_html(StringIO(r.text), attrs={"id": "games"})[0]
+    df = pd.read_html(StringIO(fetch_bytes(url).decode()), attrs={"id": "games"})[0]
     
     df = df[df['G'] != 'G'] # remove repeated header rows
     df_dtypes = {'Attend.': 'Int64', 'G': int}
@@ -256,10 +264,7 @@ def parse_bbref_player_season_game_log(url, stat_ids, fxns=None):
     if not fxns:
         fxns = [str] * len(stat_ids)
 
-    r = SESSION.get(url)
-    r.raise_for_status()
-
-    soup = BeautifulSoup(r.content, 'html.parser')
+    soup = BeautifulSoup(fetch_bytes(url), 'html.parser')
     data_table = soup.find('table', id='player_game_log_reg')
 
     try:
@@ -299,10 +304,7 @@ def parse_bbref_mvp_tracker(url, player, fxn=str):
 
     Returns: fxn (by default string)
     '''
-    r = SESSION.get(url)
-    r.raise_for_status()
-
-    soup = BeautifulSoup(r.content, 'html.parser')
+    soup = BeautifulSoup(fetch_bytes(url), 'html.parser')
     data_table = soup.find('table', id='players')
     table_body = data_table.find('tbody')
 
